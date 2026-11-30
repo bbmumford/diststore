@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0](https://github.com/bbmumford/diststore/compare/v0.1.1...v0.2.0) (2026-11-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* the metrics package no longer exports EWMA or NewEWMA.
+
+### Code Refactoring
+
+* metrics.EWMA and NewEWMA, which nothing calls, are removed ([900905d](https://github.com/bbmumford/diststore/commit/900905da29c7e051a7c04b5f03071086460f8709))
+
 ## [0.1.1](https://github.com/bbmumford/diststore/compare/v0.1.0...v0.1.1) (2026-11-25)
 
 
