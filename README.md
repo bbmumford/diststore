@@ -17,7 +17,7 @@ importing either.
 
 - **types.go / errors.go / config.go** — root types, sentinel errors,
   functional `Option`s.
-- **chunker/** — Split / Reassemble + adaptive chunk sizing.
+- **chunker/** — Split / Reassemble at the fixed 256 KB piece size.
 - **index/** — Merkle-root + signed piece manifest.
 - **crypto/** — pluggable `Cipher` (XChaCha20-Poly1305 default,
   AES-256-GCM alternative), a key-encryption key per partition

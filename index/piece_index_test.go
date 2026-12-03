@@ -8,6 +8,7 @@ package index
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"testing"
 
 	"github.com/bbmumford/diststore/chunker"
@@ -75,5 +76,37 @@ func TestEncodeDecodeRoundtrip(t *testing.T) {
 	}
 	if got.RootCID != m.RootCID || got.TotalBytes != m.TotalBytes {
 		t.Fatalf("round-trip mismatch: got %+v want %+v", got, m)
+	}
+}
+
+// A manifest is valid only at the piece size the chunker cuts: one whose
+// PieceSize exceeds chunker.PieceSize is refused even when it is signed and
+// every piece, count and root agree with it.
+func TestValidateManifestRefusesAPieceSizeAboveTheChunkers(t *testing.T) {
+	piece := []byte("one piece")
+	cid := chunker.ComputePieceCID(piece)
+	m := &chunker.Manifest{
+		RootCID:    chunker.ComputeMerkleRoot([]string{cid}),
+		Pieces:     []chunker.PieceRef{{Index: 0, CID: cid, SizeBytes: len(piece)}},
+		TotalBytes: int64(len(piece)),
+		PieceSize:  chunker.PieceSize + 1,
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	sig, err := SignManifest(m, priv)
+	if err != nil {
+		t.Fatalf("SignManifest: %v", err)
+	}
+	if err := ValidateManifest(m, sig, pub); !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("ValidateManifest(PieceSize %d) = %v, want ErrInvalidManifest", m.PieceSize, err)
+	}
+	m.PieceSize = chunker.PieceSize
+	if sig, err = SignManifest(m, priv); err != nil {
+		t.Fatalf("SignManifest: %v", err)
+	}
+	if err := ValidateManifest(m, sig, pub); err != nil {
+		t.Fatalf("ValidateManifest(PieceSize %d) = %v, want nil", m.PieceSize, err)
 	}
 }

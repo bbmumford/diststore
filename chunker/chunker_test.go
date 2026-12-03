@@ -113,39 +113,3 @@ func TestReassembleDetectsTamper(t *testing.T) {
 		t.Fatal("expected mismatch, got nil")
 	}
 }
-
-func TestSplitAdaptive_SmallBlob(t *testing.T) {
-	data := make([]byte, 500*1024) // 500 KB → single chunk
-	m, pieces, err := SplitAdaptive(data, DefaultPiecePolicy{}, 0)
-	if err != nil {
-		t.Fatalf("SplitAdaptive: %v", err)
-	}
-	if len(pieces) != 1 {
-		t.Fatalf("small-blob pieces: got %d want 1", len(pieces))
-	}
-	if m.PieceSize != len(data) {
-		t.Errorf("small-blob PieceSize: got %d want %d", m.PieceSize, len(data))
-	}
-}
-
-func TestSplitAdaptive_LargeBlob(t *testing.T) {
-	data := make([]byte, 12*1024*1024) // 12 MB → 4 MB chunks
-	rand.Read(data)
-	m, pieces, err := SplitAdaptive(data, DefaultPiecePolicy{}, 0)
-	if err != nil {
-		t.Fatalf("SplitAdaptive: %v", err)
-	}
-	if len(pieces) != 3 {
-		t.Fatalf("large-blob pieces: got %d want 3", len(pieces))
-	}
-	if m.PieceSize != LargePieceSize {
-		t.Errorf("large-blob PieceSize: got %d want %d", m.PieceSize, LargePieceSize)
-	}
-	round, err := Reassemble(m, pieces)
-	if err != nil {
-		t.Fatalf("Reassemble: %v", err)
-	}
-	if !bytes.Equal(round, data) {
-		t.Fatal("round-trip mismatch")
-	}
-}

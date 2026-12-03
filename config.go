@@ -24,10 +24,6 @@ type Config struct {
 	// nodes). When true, Root is ignored.
 	InMemory bool
 
-	// AdaptiveChunks switches the chunker between fixed-256KB and the
-	// small/medium/large band policy. Off keeps fixed-256KB.
-	AdaptiveChunks bool
-
 	// MaxFileSizeBytes caps a single Split call. 0 = use chunker default
 	// (50 MB).
 	MaxFileSizeBytes int64
@@ -67,9 +63,6 @@ func WithRoot(path string) Option { return func(c *Config) { c.Root = path } }
 
 // WithInMemory selects the in-memory backend.
 func WithInMemory() Option { return func(c *Config) { c.InMemory = true } }
-
-// WithAdaptiveChunks enables small/medium/large chunk-size banding.
-func WithAdaptiveChunks() Option { return func(c *Config) { c.AdaptiveChunks = true } }
 
 // WithMaxFileSize sets the Split cap.
 func WithMaxFileSize(n int64) Option { return func(c *Config) { c.MaxFileSizeBytes = n } }

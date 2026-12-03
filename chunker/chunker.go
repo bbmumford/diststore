@@ -6,8 +6,7 @@
 // Package chunker turns plaintext bytes into ordered CID-addressed
 // chunks + a Merkle-rooted manifest, and reassembles them back.
 //
-// Default piece size is 256 KB (PieceSize); the optional adaptive
-// policy (see adaptive.go) varies size based on total bytes.
+// Every piece is PieceSize (256 KB) except the last, which holds the rest.
 package chunker
 
 import (
@@ -84,26 +83,8 @@ func ComputeMerkleRoot(pieceCIDs []string) string {
 // Split chunks plaintext at the fixed PieceSize and returns the manifest
 // + per-piece bytes. Pass zero or negative for maxFileSizeBytes to use
 // the default.
-//
-// For adaptive sizing call SplitAdaptive instead; Split always cuts
-// PieceSize chunks.
 func Split(data []byte, maxFileSizeBytes int64) (*Manifest, [][]byte, error) {
-	return splitWith(data, PieceSize, maxFileSizeBytes)
-}
-
-// SplitAdaptive picks the piece size from PiecePolicy.PieceSizeFor(len)
-// and then runs the same chunking algorithm. Useful for small blobs
-// (single chunk) and very large ones (4 MB chunks reduce metadata
-// overhead).
-func SplitAdaptive(data []byte, policy PiecePolicy, maxFileSizeBytes int64) (*Manifest, [][]byte, error) {
-	size := policy.PieceSizeFor(len(data))
-	if size <= 0 {
-		size = PieceSize
-	}
-	return splitWith(data, size, maxFileSizeBytes)
-}
-
-func splitWith(data []byte, pieceSize int, maxFileSizeBytes int64) (*Manifest, [][]byte, error) {
+	const pieceSize = PieceSize
 	if maxFileSizeBytes <= 0 {
 		maxFileSizeBytes = DefaultMaxFileSizeBytes
 	}

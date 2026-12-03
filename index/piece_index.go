@@ -76,15 +76,9 @@ func ValidateManifest(m *chunker.Manifest, signature []byte, pubkey ed25519.Publ
 	if m.PieceSize <= 0 {
 		return fmt.Errorf("%w: zero piece size", ErrInvalidManifest)
 	}
-	// The adaptive chunker emits pieces up to chunker.LargePieceSize
-	// (4 MB) for large files, so a piece may be as large as that.
-	maxPiece := chunker.PieceSize
-	if maxPiece < chunker.LargePieceSize {
-		maxPiece = chunker.LargePieceSize
-	}
-	if m.PieceSize > maxPiece {
+	if m.PieceSize > chunker.PieceSize {
 		return fmt.Errorf("%w: piece size %d exceeds max %d",
-			ErrInvalidManifest, m.PieceSize, maxPiece)
+			ErrInvalidManifest, m.PieceSize, chunker.PieceSize)
 	}
 	expectedCount := 0
 	if m.TotalBytes > 0 {
