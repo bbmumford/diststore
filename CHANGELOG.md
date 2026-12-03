@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0](https://github.com/bbmumford/diststore/compare/v0.2.0...v0.3.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* SplitAdaptive, PiecePolicy, DefaultPiecePolicy, FixedPiecePolicy, SmallBlobUpperBound, MediumBlobUpperBound, LargePieceSize, Config.AdaptiveChunks and WithAdaptiveChunks are removed.
+
+### Code Refactoring
+
+* Split is the one chunker, and a manifest's piece size is capped at Split's ([a79e695](https://github.com/bbmumford/diststore/commit/a79e69514363c65b533a701e7c407553a846f8ba))
+
 ## [0.2.0](https://github.com/bbmumford/diststore/compare/v0.1.1...v0.2.0) (2026-11-30)
 
 
