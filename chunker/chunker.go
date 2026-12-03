@@ -85,9 +85,8 @@ func ComputeMerkleRoot(pieceCIDs []string) string {
 // + per-piece bytes. Pass zero or negative for maxFileSizeBytes to use
 // the default.
 //
-// For adaptive sizing call SplitAdaptive instead — Split keeps the
-// legacy fixed-size behaviour so callers that depend on exact 256 KB
-// chunks (e.g., wire-protocol compatibility) are not surprised.
+// For adaptive sizing call SplitAdaptive instead; Split always cuts
+// PieceSize chunks.
 func Split(data []byte, maxFileSizeBytes int64) (*Manifest, [][]byte, error) {
 	return splitWith(data, PieceSize, maxFileSizeBytes)
 }

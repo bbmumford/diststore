@@ -76,9 +76,8 @@ func ValidateManifest(m *chunker.Manifest, signature []byte, pubkey ed25519.Publ
 	if m.PieceSize <= 0 {
 		return fmt.Errorf("%w: zero piece size", ErrInvalidManifest)
 	}
-	// PieceSize used to be capped at the legacy 256KB constant.
-	// Adaptive chunker may emit 4 MB pieces for large files; allow up
-	// to chunker.LargePieceSize so big-band manifests still validate.
+	// The adaptive chunker emits pieces up to chunker.LargePieceSize
+	// (4 MB) for large files, so a piece may be as large as that.
 	maxPiece := chunker.PieceSize
 	if maxPiece < chunker.LargePieceSize {
 		maxPiece = chunker.LargePieceSize

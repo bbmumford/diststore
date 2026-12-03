@@ -22,10 +22,8 @@ package diststore
 // per-blob target. BandwidthFraction is enforced via the per-peer
 // budget in fetch/budget.go.
 //
-// proto/: JSON envelopes defined under advertise/ and fetch/ are the
-// canonical wire form today. The protobuf surface under proto/ is the
-// preferred form for new peers; consumers that ship a mixed fleet
-// should keep JSON decoding enabled until every node speaks protobuf.
+// advertise/ and fetch/: the JSON envelopes each defines are the wire
+// form.
 //
 // transport/swarm/: ships an Unimplemented stub that returns a typed
 // error. The consumer binds Publish / Query / FetchPiece to its active
