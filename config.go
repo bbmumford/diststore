@@ -40,11 +40,6 @@ type Config struct {
 	// package default (3).
 	MaxConcurrentFetches int
 
-	// SignAdvertisements turns on Ed25519 signing of HaveAdvertisement
-	// envelopes. Off keeps the legacy plain JSON form for one-version
-	// backcompat.
-	SignAdvertisements bool
-
 	// VerifyChunksOnRead enables the BLAKE3 pin re-check per read.
 	// Off skips the check; on costs ~1 hash per chunk-read.
 	VerifyChunksOnRead bool
@@ -80,11 +75,6 @@ func WithFetchOverallTimeout(d time.Duration) Option {
 // WithMaxConcurrentFetches caps parallel piece fetches.
 func WithMaxConcurrentFetches(n int) Option {
 	return func(c *Config) { c.MaxConcurrentFetches = n }
-}
-
-// WithSignedAdvertisements turns on Ed25519-signed envelopes.
-func WithSignedAdvertisements() Option {
-	return func(c *Config) { c.SignAdvertisements = true }
 }
 
 // WithVerifyChunksOnRead enables per-read BLAKE3 pin re-check.

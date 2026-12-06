@@ -46,9 +46,8 @@ func (s Ed25519Signer) Sign(ad *HaveAdvertisement) error {
 	return nil
 }
 
-// Verify checks the signature embedded in ad. Returns nil on success;
-// errors.Is matches diststore.ErrAdvertisementSignatureInvalid via the
-// dsCrypto package's error wording.
+// Verify checks the signature embedded in ad against the public key it
+// carries. Returns nil on success.
 func Verify(ad *HaveAdvertisement) error {
 	if ad == nil {
 		return errors.New("advertise: nil advertisement")

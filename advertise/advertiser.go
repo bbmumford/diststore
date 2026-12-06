@@ -6,14 +6,15 @@
 // Package advertise periodically gossips the CIDs a local cache holds
 // over the transport's BroadcastOnly topic.
 //
-// Two envelope forms are accepted on read: the Ed25519-signed
-// envelope produced by signed.go (the form to prefer for new
-// deployments) and an unsigned plaintext envelope. Producers select
-// the form via Config.SignAdvertisements.
+// Every envelope is Ed25519-signed by the advertiser's Signer
+// (signed.go). Decode refuses one that is unsigned, whose signature
+// does not verify, or whose signing key is not the key its PeerID
+// names under the mesh's peer identity derivation.
 package advertise
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,18 +31,21 @@ const TopicBlobHave = "plutus.blob.have"
 // DefaultInterval is the cadence used when Config.Interval is zero.
 const DefaultInterval = 60 * time.Second
 
-// HaveAdvertisement is the gossip payload.
-//
-// When SignedAdvertisements is on at the diststore.Config level, the
-// extra Signature + PubKey fields (see signed.go) are populated.
+// HaveAdvertisement is the gossip payload. PubKey and Signature are
+// the signer's Ed25519 public key and its signature over the rest of
+// the envelope (signed.go); every emitted envelope carries both.
 type HaveAdvertisement struct {
 	PeerID          string   `json:"peerId"`
 	EmittedAtUnixMs int64    `json:"emittedAtMs"`
 	CIDs            []string `json:"cids"`
-	// Optional signature fields (see signed.go).
-	PubKey    []byte `json:"pubKey,omitempty"`
-	Signature []byte `json:"sig,omitempty"`
+	PubKey          []byte   `json:"pubKey,omitempty"`
+	Signature       []byte   `json:"sig,omitempty"`
 }
+
+// ErrUnverified is Decode's refusal of an envelope that is unsigned,
+// whose signature does not verify against the key it carries, or whose
+// key is not the one its PeerID names.
+var ErrUnverified = errors.New("advertise: advertisement is unsigned, does not verify, or is signed by a key its PeerID does not name")
 
 // TopicLister enumerates the CIDs this node currently holds.
 type TopicLister interface {
@@ -50,12 +54,15 @@ type TopicLister interface {
 
 // Config tunes the advertiser cadence + identity.
 type Config struct {
+	// PeerID names this node on the mesh. It must be the identity the
+	// mesh derives from Signer's key, since every reader's Decode
+	// refuses an envelope whose key its PeerID does not name.
 	PeerID   string
 	Interval time.Duration
 	Topic    string
 	Now      func() time.Time
 
-	// Signer, if non-nil, signs each emitted envelope. See signed.go.
+	// Signer signs each emitted envelope (signed.go); New requires one.
 	Signer Signer
 }
 
@@ -85,6 +92,9 @@ func New(store TopicLister, pub transport.PublishTopic, cfg Config) (*Advertiser
 	}
 	if cfg.PeerID == "" {
 		return nil, errors.New("advertise: needs non-empty PeerID")
+	}
+	if cfg.Signer == nil {
+		return nil, errors.New("advertise: needs a Signer")
 	}
 	topic := cfg.Topic
 	if topic == "" {
@@ -178,10 +188,8 @@ func (a *Advertiser) EmitOnce(ctx context.Context) error {
 		EmittedAtUnixMs: a.now().UnixMilli(),
 		CIDs:            cids,
 	}
-	if a.cfg.Signer != nil {
-		if err := a.cfg.Signer.Sign(&ad); err != nil {
-			return fmt.Errorf("advertise: sign: %w", err)
-		}
+	if err := a.cfg.Signer.Sign(&ad); err != nil {
+		return fmt.Errorf("advertise: sign: %w", err)
 	}
 	payload, err := json.Marshal(&ad)
 	if err != nil {
@@ -196,14 +204,32 @@ func (a *Advertiser) EmitOnce(ctx context.Context) error {
 // Topic returns the effective topic name.
 func (a *Advertiser) Topic() string { return a.topic }
 
-// Decode parses bytes emitted by EmitOnce.
-func Decode(b []byte) (*HaveAdvertisement, error) {
+// Decode parses bytes emitted by EmitOnce and refuses (ErrUnverified)
+// an envelope that is unsigned, whose signature does not verify, or
+// whose PeerID is not the identity peerIDOf derives from the signing
+// key. peerIDOf is the derivation of the mesh the advertisement travels
+// (the one that mesh names its peers by), so a holder can only claim
+// its own identity; a nil peerIDOf refuses every envelope.
+func Decode[ID ~string](b []byte, peerIDOf func(ed25519.PublicKey) (ID, error)) (*HaveAdvertisement, error) {
+	if peerIDOf == nil {
+		return nil, fmt.Errorf("%w: no peer identity derivation", ErrUnverified)
+	}
 	if len(b) == 0 {
 		return nil, errors.New("advertise: empty payload")
 	}
 	var ad HaveAdvertisement
 	if err := json.Unmarshal(b, &ad); err != nil {
 		return nil, fmt.Errorf("advertise: decode: %w", err)
+	}
+	if err := Verify(&ad); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnverified, err)
+	}
+	id, err := peerIDOf(ed25519.PublicKey(ad.PubKey))
+	if err != nil {
+		return nil, fmt.Errorf("%w: derive peer identity: %v", ErrUnverified, err)
+	}
+	if string(id) != ad.PeerID {
+		return nil, fmt.Errorf("%w: peer %q is not named by the signing key", ErrUnverified, ad.PeerID)
 	}
 	return &ad, nil
 }
