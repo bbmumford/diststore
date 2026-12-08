@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0](https://github.com/bbmumford/diststore/compare/v0.3.0...v0.4.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* Decode takes the peer identity derivation as a second argument; New refuses a Config without a Signer; diststore.Config's SignAdvertisements and WithSignedAdvertisements are removed.
+
+### Bug Fixes
+
+* an advertisement is always signed, and Decode refuses one whose signing key is not the key its PeerID names ([600a8f7](https://github.com/bbmumford/diststore/commit/600a8f7d8f9e53dbdc3ae10c779610e112ca853d))
+
 ## [0.3.0](https://github.com/bbmumford/diststore/compare/v0.2.0...v0.3.0) (2026-12-03)
 
 
