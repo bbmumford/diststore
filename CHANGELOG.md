@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.5.0](https://github.com/bbmumford/diststore/compare/v0.4.0...v0.5.0) (2026-12-13)
+
+
+### ⚠ BREAKING CHANGES
+
+* a pinned file's escrow commits the file's Merkle root and size, which the seller's award names and the replicator checks its held content against before it bonds; the replicator records each holding for its escrow's term, keeps its blob from eviction while pinned, and answers the escrow's challenges with the challenged leaf and its path (ContentRoot, ContentProof and VerifyContentProof replace ComputeOnChainExpectedHash)
+
+### Features
+
+* a pinned file's escrow commits the file's Merkle root and size, which the seller's award names and the replicator checks its held content against before it bonds; the replicator records each holding for its escrow's term, keeps its blob from eviction while pinned, and answers the escrow's challenges with the challenged leaf and its path (ContentRoot, ContentProof and VerifyContentProof replace ComputeOnChainExpectedHash) ([6575616](https://github.com/bbmumford/diststore/commit/6575616e333e680bf260464579ab6c52ece47f5b))
+
 ## [0.4.0](https://github.com/bbmumford/diststore/compare/v0.3.0...v0.4.0) (2026-12-08)
 
 
