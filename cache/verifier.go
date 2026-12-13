@@ -20,8 +20,8 @@ type VerifierConfig struct {
 	// so a large cache doesn't burn cycles all at once. 0 = unlimited.
 	MaxPerSweep int
 	// OnCorruption is called for each cid whose backend bytes no longer
-	// hash back to cid. Default action is Delete; consumers can override
-	// to log + quarantine instead.
+	// hash back to cid. Default action is DropCorrupt (pinned or not);
+	// consumers can override to log + quarantine instead.
 	OnCorruption func(cid string)
 }
 
@@ -43,7 +43,7 @@ func NewVerifier(s *Store, cfg VerifierConfig) *Verifier {
 	}
 	if cfg.OnCorruption == nil {
 		cfg.OnCorruption = func(cid string) {
-			_ = s.Delete(context.Background(), cid)
+			_ = s.DropCorrupt(context.Background(), cid)
 		}
 	}
 	return &Verifier{store: s, cfg: cfg}

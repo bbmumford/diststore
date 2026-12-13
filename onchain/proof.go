@@ -55,7 +55,7 @@ func signMessage(cid string, nonce, hash, pub []byte) []byte {
 }
 
 // ComputeProofHash computes BLAKE2b-256(piece || nonce). OFF-CHAIN ONLY.
-// For on-chain use call ComputeOnChainExpectedHash.
+// An on-chain challenge is answered with a leaf and its ContentProof instead.
 func ComputeProofHash(piece, nonce []byte) []byte {
 	h, _ := blake2b.New256(nil)
 	h.Write(piece)

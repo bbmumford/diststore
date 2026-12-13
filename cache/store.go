@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/bbmumford/diststore/chunker"
 	"github.com/bbmumford/diststore/crypto"
@@ -69,6 +70,8 @@ type Store struct {
 	mu      sync.RWMutex
 	sizes   map[string]int // cid -> plaintext size
 	byteSum int64
+	pins    map[string]time.Time // cid -> end of its protection from Delete (Pin)
+	now     func() time.Time
 }
 
 // New constructs a Store from cfg.
@@ -86,6 +89,8 @@ func New(cfg Config) (*Store, error) {
 	s := &Store{
 		cfg:   cfg,
 		sizes: make(map[string]int),
+		pins:  make(map[string]time.Time),
+		now:   time.Now,
 	}
 	if err := s.rehydrate(context.Background()); err != nil {
 		return nil, err
@@ -222,7 +227,8 @@ func (s *Store) Has(ctx context.Context, cid string) (bool, error) {
 	return ok, nil
 }
 
-// Delete removes cid. Missing cid is a no-op.
+// Delete removes cid. Missing cid is a no-op; a cid pinned until a time not
+// yet reached is refused with ErrPinned (Pin).
 func (s *Store) Delete(ctx context.Context, cid string) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -231,6 +237,14 @@ func (s *Store) Delete(ctx context.Context, cid string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if until, pinned := s.pinnedLocked(cid); pinned {
+		return fmt.Errorf("%w until %s: %s", ErrPinned, until.Format(time.RFC3339), cid)
+	}
+	return s.deleteLocked(ctx, cid)
+}
+
+// deleteLocked removes cid; s.mu is held.
+func (s *Store) deleteLocked(ctx context.Context, cid string) error {
 	size, ok := s.sizes[cid]
 	if !ok {
 		return nil

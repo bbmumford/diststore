@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -40,81 +41,174 @@ func (f *pinningPublisher) Publish(topic string, payload []byte) error {
 	return nil
 }
 
-// inlineSubscriber is a test-only PinAcceptanceSubscriber that just
-// holds a single handler per requestID and lets tests call Deliver to
-// inject acceptances synchronously.
-type inlineSubscriber struct {
+// offerRouter is a test-only PinOfferSubscriber holding one handler per
+// requestID; Deliver injects an offer synchronously.
+type offerRouter struct {
 	mu       sync.Mutex
-	handlers map[string]func(PinAcceptance)
+	handlers map[string]func(PinOffer)
+	onSub    func(string)
 }
 
-func newInlineSubscriber() *inlineSubscriber {
-	return &inlineSubscriber{handlers: map[string]func(PinAcceptance){}}
+func newOfferRouter() *offerRouter {
+	return &offerRouter{handlers: map[string]func(PinOffer){}}
 }
 
-func (s *inlineSubscriber) SubscribeAcceptances(reqID string, h func(PinAcceptance)) {
+func (s *offerRouter) SubscribeOffers(reqID string, h func(PinOffer)) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.handlers[reqID] = h
+	on := s.onSub
+	s.mu.Unlock()
+	if on != nil {
+		on(reqID)
+	}
 }
 
-func (s *inlineSubscriber) UnsubscribeAcceptances(reqID string) {
+func (s *offerRouter) UnsubscribeOffers(reqID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.handlers, reqID)
 }
 
-func (s *inlineSubscriber) Deliver(a PinAcceptance) {
+func (s *offerRouter) Deliver(o PinOffer) {
 	s.mu.Lock()
-	h := s.handlers[a.RequestID]
+	h := s.handlers[o.RequestID]
 	s.mu.Unlock()
 	if h != nil {
-		h(a)
+		h(o)
 	}
 }
 
-// fakeEscrow records CreatePin / PostBond calls and returns
-// deterministic addresses so tests can assert.
+// fakeEscrow records every escrow call in order (calls), shared with the
+// acceptor's fetch so a test can read the order of verify, fetch and bond.
 type fakeEscrow struct {
-	failCreate error
-	failBond   error
-	addrSeq    int
-	mu         sync.Mutex
-	created    []CreatePinParams
-	bonded     []string
+	failBond    error
+	failRelease error
+	dropBonds   bool // a bond is sent but never lands on the escrow
+	mu          sync.Mutex
+	calls       []string
+	posted      []string
+	bonded      []string
+	released    []string
 }
 
-func (f *fakeEscrow) CreatePin(_ context.Context, p CreatePinParams) (string, error) {
-	if f.failCreate != nil {
-		return "", f.failCreate
-	}
+func (f *fakeEscrow) note(c string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.addrSeq++
-	addr := fmt.Sprintf("0xescrow%d", f.addrSeq)
-	f.created = append(f.created, p)
-	return addr, nil
+	f.calls = append(f.calls, c)
 }
 
 func (f *fakeEscrow) PostBond(_ context.Context, addr string) (string, error) {
+	f.note("bond " + addr)
 	if f.failBond != nil {
 		return "", f.failBond
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.bonded = append(f.bonded, addr)
+	f.posted = append(f.posted, addr)
+	if !f.dropBonds {
+		f.bonded = append(f.bonded, addr)
+	}
 	return "tx-" + addr, nil
 }
 
-// OpenChallenge and ExpireChallenge belong to the proof-of-storage
-// escalation path, which the pin-side tests do not reach. Stubbed so
-// fakeEscrow satisfies EscrowClient.
-func (f *fakeEscrow) OpenChallenge(_ context.Context, _ [32]byte, _ [32]byte, _ [32]byte) (string, error) {
+func (f *fakeEscrow) OpenChallengeAt(_ context.Context, addr string) (string, error) {
+	f.note("open " + addr)
 	return "", nil
 }
 
-func (f *fakeEscrow) ExpireChallenge(_ context.Context, _ [32]byte) (string, error) {
+func (f *fakeEscrow) ExpireChallengeAt(_ context.Context, addr string) (string, error) {
+	f.note("expire " + addr)
 	return "", nil
+}
+
+func (f *fakeEscrow) ReleaseWeekly(_ context.Context, addr string) (string, error) {
+	f.note("release " + addr)
+	if f.failRelease != nil {
+		return "", f.failRelease
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.released = append(f.released, addr)
+	return "tx-r-" + addr, nil
+}
+
+// fakeFactory records authorisations and created escrows, handing out
+// deterministic addresses; failCreate fails every creation.
+type fakeFactory struct {
+	failCreate error
+	mu         sync.Mutex
+	authorised []*big.Int
+	created    []CreateEscrowParams
+}
+
+func (f *fakeFactory) AuthoriseFactory(_ context.Context, amount *big.Int) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.authorised = append(f.authorised, new(big.Int).Set(amount))
+	return "tx-approve", nil
+}
+
+func (f *fakeFactory) CreateEscrow(_ context.Context, p CreateEscrowParams) (string, error) {
+	if f.failCreate != nil {
+		return "", f.failCreate
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.created = append(f.created, p)
+	return fmt.Sprintf("0xescrow%d", len(f.created)), nil
+}
+
+// fakeVerifier admits the escrows in ok on the terms it records, noting each
+// check in the shared escrow's call list.
+type fakeVerifier struct {
+	escrow *fakeEscrow
+	ok     map[string]bool
+	bonded map[string]bool
+	got    []CreateEscrowParams
+}
+
+func (v *fakeVerifier) Bonded(_ context.Context, addr string) (bool, error) {
+	if v.bonded[addr] {
+		return true, nil
+	}
+	v.escrow.mu.Lock()
+	defer v.escrow.mu.Unlock()
+	for _, b := range v.escrow.bonded {
+		if b == addr {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// memJournal is a PinJournal that outlives the acceptors built on it.
+type memJournal struct {
+	mu   sync.Mutex
+	work []PinWork
+}
+
+func (m *memJournal) Load() ([]PinWork, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]PinWork(nil), m.work...), nil
+}
+
+func (m *memJournal) Save(w []PinWork) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.work = append([]PinWork(nil), w...)
+	return nil
+}
+
+func (v *fakeVerifier) VerifyEscrow(_ context.Context, addr string, want CreateEscrowParams) error {
+	v.escrow.note("verify " + addr)
+	v.escrow.mu.Lock()
+	v.got = append(v.got, want)
+	v.escrow.mu.Unlock()
+	if !v.ok[addr] {
+		return errors.New("not an escrow of this factory")
+	}
+	return nil
 }
 
 func mustPrivKey(t *testing.T) ed25519.PrivateKey {
@@ -138,6 +232,8 @@ func TestPinRequest_SignVerifyRoundtrip(t *testing.T) {
 		AcceptedPaymentChains: []string{"polygon"},
 		RecordType:            "listing",
 		IssuedAtUnixMs:        time.Now().UnixMilli(),
+		SizeBytes:             5 << 20,
+		PieceSizeBytes:        256 << 10,
 	}
 	if err := req.Sign(key); err != nil {
 		t.Fatalf("sign: %v", err)
@@ -146,10 +242,17 @@ func TestPinRequest_SignVerifyRoundtrip(t *testing.T) {
 		t.Fatalf("verify: %v", err)
 	}
 
-	// Tamper → verify fails.
-	req.CID = "tampered"
-	if err := req.Verify(); err == nil {
-		t.Fatalf("expected verify to fail on tamper")
+	// Tamper → verify fails, the stated sizes included.
+	for name, tamper := range map[string]func(*PinRequest){
+		"cid":   func(r *PinRequest) { r.CID = "tampered" },
+		"size":  func(r *PinRequest) { r.SizeBytes = 1 },
+		"piece": func(r *PinRequest) { r.PieceSizeBytes = 1 },
+	} {
+		c := req
+		tamper(&c)
+		if err := c.Verify(); err == nil {
+			t.Fatalf("%s changed after signing: verify passed", name)
+		}
 	}
 }
 
@@ -178,426 +281,54 @@ func TestPinAcceptance_SignVerifyRoundtrip(t *testing.T) {
 	}
 }
 
-func TestPinner_PublishesAndCollectsFirstN(t *testing.T) {
-	pub := &pinningPublisher{}
-	sub := newInlineSubscriber()
-	sellerKey := mustPrivKey(t)
-
-	pinner, err := NewPinner(pub, sub, PinnerConfig{
-		IdentityKey: sellerKey,
-		// 2s: the test relies on two synchronous handler invocations
-		// completing before the outer select marks itself completed, and
-		// under -race scheduling that can take far longer than 100ms.
-		AcceptanceTimeout: 2 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("pinner: %v", err)
+// TestOfferAndAwardSignaturesCoverEveryField: an offer verifies only under
+// its replicator's key and an award only under its seller's, and changing
+// any field after signing (the payout and escrow addresses included) breaks
+// it.
+func TestOfferAndAwardSignaturesCoverEveryField(t *testing.T) {
+	rep, seller := mustPrivKey(t), mustPrivKey(t)
+	o := PinOffer{RequestID: "r", CID: "c", ReplicatorID: "n", EscrowChain: "polygon", PayoutAddress: "0xpay", OfferedAtUnixMs: 7}
+	if err := o.Sign(rep); err != nil || o.Verify() != nil {
+		t.Fatalf("offer sign/verify: %v / %v", err, o.Verify())
 	}
-
-	req, err := pinner.BuildRequest(PinRequestParams{
-		CID:                   "bafy-cid",
-		Duration:              7 * 24 * time.Hour,
-		ReplicationFactor:     2,
-		FeePerReplicator:      big.NewInt(1_000_000),
-		AcceptedPaymentChains: []string{"polygon"},
-		RecordType:            "listing",
-	})
-	if err != nil {
-		t.Fatalf("build: %v", err)
-	}
-
-	// Deliver 3 acceptances in staggered order; only first 2 (timestamp-wise) should win.
-	deliver := func(replicatorID string, ts int64) {
-		repKey := mustPrivKey(t)
-		ack := PinAcceptance{
-			RequestID:        req.RequestID,
-			CID:              req.CID,
-			ReplicatorID:     replicatorID,
-			EscrowChain:      "polygon",
-			EscrowAddress:    "0x" + replicatorID,
-			AcceptedAtUnixMs: ts,
-		}
-		if err := ack.Sign(repKey); err != nil {
-			t.Fatalf("ack sign: %v", err)
-		}
-		sub.Deliver(ack)
-	}
-
-	// Deliver 2 acceptances — exactly matches ReplicationFactor so the
-	// collection loop fills and returns. Timestamp-sort picks the earlier
-	// of the two as winner[0].
-	// Small sleep to guarantee PublishPinRequest has subscribed before
-	// the deliveries fire (inlineSubscriber has nil-handler semantics
-	// when a deliver beats the subscribe — silently drops).
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		deliver("r1", 200)
-		deliver("r3", 50) // earliest
-	}()
-
-	winners, err := pinner.PublishPinRequest(context.Background(), req)
-	if err != nil {
-		t.Fatalf("publish: %v", err)
-	}
-	if len(winners) != 2 {
-		t.Fatalf("expected 2 winners, got %d (%v)", len(winners), winners)
-	}
-	// Timestamp-ordered: r3 (50) then r1 (200).
-	if winners[0] != "r3" {
-		t.Errorf("expected r3 first, got %s", winners[0])
-	}
-	if winners[1] != "r1" {
-		t.Errorf("expected r1 second, got %s", winners[1])
-	}
-
-	// Publisher saw exactly one request publish.
-	if len(pub.messages) != 1 {
-		t.Errorf("expected 1 published message, got %d", len(pub.messages))
-	}
-	if pub.messages[0].Topic != TopicPinRequest {
-		t.Errorf("wrong topic: %s", pub.messages[0].Topic)
-	}
-}
-
-func TestPinner_TimeoutReturnsWhatWeHave(t *testing.T) {
-	pub := &pinningPublisher{}
-	sub := newInlineSubscriber()
-	sellerKey := mustPrivKey(t)
-
-	pinner, _ := NewPinner(pub, sub, PinnerConfig{
-		IdentityKey: sellerKey,
-		// 500ms leaves headroom under -race for the single goroutine's
-		// delivery to land while still finishing the test fast.
-		AcceptanceTimeout: 500 * time.Millisecond,
-	})
-	req, _ := pinner.BuildRequest(PinRequestParams{
-		CID:               "bafy",
-		Duration:          7 * 24 * time.Hour,
-		ReplicationFactor: 5,
-		FeePerReplicator:  big.NewInt(1_000_000),
-	})
-
-	// Pre-build the signed acceptance so the delivery goroutine only
-	// has to push bytes (minimises the race between subscribe/deliver).
-	repKey := mustPrivKey(t)
-	ack := PinAcceptance{
-		RequestID:        req.RequestID,
-		CID:              req.CID,
-		ReplicatorID:     "only-one",
-		AcceptedAtUnixMs: 1,
-	}
-	if err := ack.Sign(repKey); err != nil {
-		t.Fatalf("sign: %v", err)
-	}
-	// Only one acceptance arrives; we asked for 5. Sleep briefly so the
-	// PublishPinRequest call below has definitively subscribed before we
-	// deliver — otherwise the handler may be nil at deliver time and the
-	// acceptance is silently dropped (inlineSubscriber semantics).
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		sub.Deliver(ack)
-	}()
-
-	winners, err := pinner.PublishPinRequest(context.Background(), req)
-	if err != nil {
-		t.Fatalf("publish: %v", err)
-	}
-	if len(winners) != 1 {
-		t.Fatalf("expected 1 winner after timeout, got %d", len(winners))
-	}
-	if winners[0] != "only-one" {
-		t.Errorf("unexpected winner: %s", winners[0])
-	}
-}
-
-func TestPinner_RejectsInvalidSig(t *testing.T) {
-	pub := &pinningPublisher{}
-	sub := newInlineSubscriber()
-	sellerKey := mustPrivKey(t)
-	pinner, _ := NewPinner(pub, sub, PinnerConfig{IdentityKey: sellerKey})
-
-	// Build + tamper.
-	req, _ := pinner.BuildRequest(PinRequestParams{
-		CID:               "bafy",
-		Duration:          7 * 24 * time.Hour,
-		ReplicationFactor: 1,
-		FeePerReplicator:  big.NewInt(1_000_000),
-	})
-	req.CID = "tampered"
-	_, err := pinner.PublishPinRequest(context.Background(), req)
-	if err == nil {
-		t.Fatalf("expected refusal to publish tampered request")
-	}
-}
-
-func TestAcceptor_HappyPath(t *testing.T) {
-	sellerKey := mustPrivKey(t)
-	repKey := mustPrivKey(t)
-	pub := &pinningPublisher{}
-	escrow := &fakeEscrow{}
-
-	policy := PinPolicyConfig{
-		Enabled:             true,
-		MaxTotalPinnedBytes: 0, // unlimited
-		AllowedRecordTypes:  []string{"listing"},
-		MaxCommitmentWeeks:  52,
-		MinSellerReputation: 0.0,
-		PreferredChains:     []string{"polygon"},
-		PreferredChainID:    "polygon",
-	}
-	acceptor, err := NewPinAcceptor(PinAcceptorConfig{
-		PeerID:      "rep-1",
-		IdentityKey: repKey,
-		Policy:      policy,
-	}, escrow, pub)
-	if err != nil {
-		t.Fatalf("acceptor: %v", err)
-	}
-
-	// Build seller's request.
-	p, _ := NewPinner(pub, nil, PinnerConfig{IdentityKey: sellerKey})
-	req, _ := p.BuildRequest(PinRequestParams{
-		CID:                   "bafy-1",
-		Duration:              4 * 7 * 24 * time.Hour, // 4 weeks
-		ReplicationFactor:     3,
-		FeePerReplicator:      big.NewInt(10_000_000),
-		AcceptedPaymentChains: []string{"polygon", "arbitrum"},
-		RecordType:            "listing",
-	})
-
-	addr, err := acceptor.HandlePinRequest(context.Background(), req)
-	if err != nil {
-		t.Fatalf("accept: %v", err)
-	}
-	if addr == "" {
-		t.Fatalf("expected non-empty escrow address")
-	}
-	if len(escrow.created) != 1 {
-		t.Fatalf("expected 1 CreatePin call, got %d", len(escrow.created))
-	}
-	if len(escrow.bonded) != 1 {
-		t.Fatalf("expected 1 PostBond call, got %d", len(escrow.bonded))
-	}
-	if escrow.created[0].ChainID != "polygon" {
-		t.Errorf("wrong chain: %s", escrow.created[0].ChainID)
-	}
-
-	// Acceptance was broadcast.
-	found := false
-	for _, msg := range pub.messages {
-		if msg.Topic == TopicPinAccept {
-			found = true
-			ack, err := DecodePinAcceptance(msg.Payload)
-			if err != nil {
-				t.Errorf("decode ack: %v", err)
-			}
-			if ack.EscrowAddress != addr {
-				t.Errorf("ack address mismatch: %s vs %s", ack.EscrowAddress, addr)
-			}
-			if err := ack.Verify(); err != nil {
-				t.Errorf("ack verify: %v", err)
-			}
+	for name, tamper := range map[string]func(*PinOffer){
+		"payout": func(x *PinOffer) { x.PayoutAddress = "0xthief" },
+		"chain":  func(x *PinOffer) { x.EscrowChain = "ethereum" },
+		"key":    func(x *PinOffer) { x.ReplicatorPub = seller.Public().(ed25519.PublicKey) },
+		"time":   func(x *PinOffer) { x.OfferedAtUnixMs++ },
+	} {
+		c := o
+		tamper(&c)
+		if c.Verify() == nil {
+			t.Fatalf("offer %s changed after signing: verify passed", name)
 		}
 	}
-	if !found {
-		t.Errorf("no acceptance broadcast")
+	a := PinAward{RequestID: "r", CID: "c", EscrowChain: "polygon", AwardedAtUnixMs: 9, ContentRoot: []byte("thirty-two bytes of a merkle root"),
+		Escrows: []AwardedEscrow{{ReplicatorPub: rep.Public().(ed25519.PublicKey), PayoutAddress: "0xpay", EscrowAddress: "0xe1"}}}
+	if err := a.Sign(seller); err != nil || a.Verify() != nil {
+		t.Fatalf("award sign/verify: %v / %v", err, a.Verify())
 	}
-}
-
-func TestAcceptor_SilentPolicyRejection(t *testing.T) {
-	sellerKey := mustPrivKey(t)
-	repKey := mustPrivKey(t)
-	pub := &pinningPublisher{}
-	escrow := &fakeEscrow{}
-
-	// Record type not allowed.
-	policy := PinPolicyConfig{
-		Enabled:            true,
-		AllowedRecordTypes: []string{"listing"},
-		MaxCommitmentWeeks: 52,
+	raw, _ := json.Marshal(&a)
+	for name, tamper := range map[string]func(*PinAward){
+		"escrow": func(x *PinAward) { x.Escrows[0].EscrowAddress = "0xfake" },
+		"payout": func(x *PinAward) { x.Escrows[0].PayoutAddress = "0xthief" },
+		"extra":  func(x *PinAward) { x.Escrows = append(x.Escrows, AwardedEscrow{EscrowAddress: "0xe2"}) },
+		"cid":    func(x *PinAward) { x.CID = "other" },
+		"root":   func(x *PinAward) { x.ContentRoot = []byte("another file's root, 32 bytes!!!") },
+	} {
+		c, err := DecodePinAward(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tamper(&c)
+		if c.Verify() == nil {
+			t.Fatalf("award %s changed after signing: verify passed", name)
+		}
 	}
-	acceptor, _ := NewPinAcceptor(PinAcceptorConfig{
-		IdentityKey: repKey,
-		Policy:      policy,
-	}, escrow, pub)
-
-	p, _ := NewPinner(pub, nil, PinnerConfig{IdentityKey: sellerKey})
-	req, _ := p.BuildRequest(PinRequestParams{
-		CID:               "bafy",
-		Duration:          7 * 24 * time.Hour,
-		ReplicationFactor: 1,
-		FeePerReplicator:  big.NewInt(1_000_000),
-		RecordType:        "profile", // not in allowed list
-	})
-	// Clear publisher state after BuildRequest didn't publish; none should.
-	pub.mu.Lock()
-	pub.messages = nil
-	pub.mu.Unlock()
-
-	addr, err := acceptor.HandlePinRequest(context.Background(), req)
-	if addr != "" {
-		t.Errorf("expected empty addr, got %s", addr)
+	if e, ok := a.EscrowFor(rep.Public().(ed25519.PublicKey)); !ok || e.EscrowAddress != "0xe1" {
+		t.Fatalf("EscrowFor = %+v, %t", e, ok)
 	}
-	var pre *PolicyRejectError
-	if !errors.As(err, &pre) {
-		t.Fatalf("expected PolicyRejectError, got %v", err)
-	}
-	if len(escrow.created) != 0 {
-		t.Errorf("expected no escrow creation on policy reject")
-	}
-	// No broadcast.
-	pub.mu.Lock()
-	msgs := len(pub.messages)
-	pub.mu.Unlock()
-	if msgs != 0 {
-		t.Errorf("expected silent rejection, got %d messages", msgs)
-	}
-}
-
-func TestAcceptor_InvalidSellerSigRejected(t *testing.T) {
-	repKey := mustPrivKey(t)
-	pub := &pinningPublisher{}
-	escrow := &fakeEscrow{}
-	acceptor, _ := NewPinAcceptor(PinAcceptorConfig{
-		IdentityKey: repKey,
-		Policy:      PinPolicyConfig{Enabled: true, MaxCommitmentWeeks: 52},
-	}, escrow, pub)
-
-	req := PinRequest{
-		RequestID:         "r",
-		CID:               "bafy",
-		DurationSeconds:   int64((7 * 24 * time.Hour).Seconds()),
-		ReplicationFactor: 1,
-		FeePerReplicator:  "1000000",
-		SellerPubKey:      bytes32Pub(), // random 32 bytes — not a valid Ed25519 pubkey for any existing signer
-		SellerSig:         make([]byte, 64),
-		IssuedAtUnixMs:    time.Now().UnixMilli(),
-	}
-	_, err := acceptor.HandlePinRequest(context.Background(), req)
-	var pre *PolicyRejectError
-	if !errors.As(err, &pre) {
-		t.Fatalf("expected policy-reject from bad sig, got %v", err)
-	}
-}
-
-func bytes32Pub() []byte {
-	b := make([]byte, ed25519.PublicKeySize)
-	_, _ = rand.Read(b)
-	return b
-}
-
-func TestAcceptor_EscrowFailureDoesNotBroadcast(t *testing.T) {
-	sellerKey := mustPrivKey(t)
-	repKey := mustPrivKey(t)
-	pub := &pinningPublisher{}
-	escrow := &fakeEscrow{failCreate: errors.New("chain offline")}
-
-	acceptor, _ := NewPinAcceptor(PinAcceptorConfig{
-		IdentityKey: repKey,
-		Policy: PinPolicyConfig{
-			Enabled:            true,
-			AllowedRecordTypes: []string{"listing"},
-			MaxCommitmentWeeks: 52,
-			PreferredChainID:   "polygon",
-		},
-	}, escrow, pub)
-
-	p, _ := NewPinner(pub, nil, PinnerConfig{IdentityKey: sellerKey})
-	req, _ := p.BuildRequest(PinRequestParams{
-		CID:               "bafy",
-		Duration:          7 * 24 * time.Hour,
-		ReplicationFactor: 1,
-		FeePerReplicator:  big.NewInt(1_000_000),
-		RecordType:        "listing",
-	})
-	pub.mu.Lock()
-	pub.messages = nil
-	pub.mu.Unlock()
-
-	_, err := acceptor.HandlePinRequest(context.Background(), req)
-	if err == nil {
-		t.Fatalf("expected error on escrow failure")
-	}
-	pub.mu.Lock()
-	msgs := len(pub.messages)
-	pub.mu.Unlock()
-	if msgs != 0 {
-		t.Errorf("expected no broadcast on failure, got %d", msgs)
-	}
-}
-
-func TestAcceptor_BondFailureDoesNotBroadcast(t *testing.T) {
-	sellerKey := mustPrivKey(t)
-	repKey := mustPrivKey(t)
-	pub := &pinningPublisher{}
-	escrow := &fakeEscrow{failBond: errors.New("insufficient funds")}
-
-	acceptor, _ := NewPinAcceptor(PinAcceptorConfig{
-		IdentityKey: repKey,
-		Policy: PinPolicyConfig{
-			Enabled:            true,
-			AllowedRecordTypes: []string{"listing"},
-			MaxCommitmentWeeks: 52,
-			PreferredChainID:   "polygon",
-		},
-	}, escrow, pub)
-
-	p, _ := NewPinner(pub, nil, PinnerConfig{IdentityKey: sellerKey})
-	req, _ := p.BuildRequest(PinRequestParams{
-		CID:               "bafy",
-		Duration:          7 * 24 * time.Hour,
-		ReplicationFactor: 1,
-		FeePerReplicator:  big.NewInt(1_000_000),
-		RecordType:        "listing",
-	})
-	pub.mu.Lock()
-	pub.messages = nil
-	pub.mu.Unlock()
-
-	_, err := acceptor.HandlePinRequest(context.Background(), req)
-	if err == nil {
-		t.Fatalf("expected error on bond failure")
-	}
-	pub.mu.Lock()
-	msgs := len(pub.messages)
-	pub.mu.Unlock()
-	if msgs != 0 {
-		t.Errorf("expected no broadcast on bond failure, got %d", msgs)
-	}
-	// Escrow was created but never bonded: unwinding an unbonded escrow is
-	// the caller's, through the escrow's seller-side refund.
-	if len(escrow.created) != 1 {
-		t.Errorf("expected 1 created escrow, got %d", len(escrow.created))
-	}
-	if len(escrow.bonded) != 0 {
-		t.Errorf("expected 0 bonded escrows, got %d", len(escrow.bonded))
-	}
-}
-
-func TestAcceptor_CapacityGate(t *testing.T) {
-	repKey := mustPrivKey(t)
-	sellerKey := mustPrivKey(t)
-	pub := &pinningPublisher{}
-	escrow := &fakeEscrow{}
-	acceptor, _ := NewPinAcceptor(PinAcceptorConfig{
-		IdentityKey: repKey,
-		Policy: PinPolicyConfig{
-			Enabled:             true,
-			MaxTotalPinnedBytes: 100,
-			AllowedRecordTypes:  []string{"listing"},
-			MaxCommitmentWeeks:  52,
-		},
-		CurrentPinnedBytes: func() int64 { return 200 }, // over capacity
-	}, escrow, pub)
-
-	p, _ := NewPinner(pub, nil, PinnerConfig{IdentityKey: sellerKey})
-	req, _ := p.BuildRequest(PinRequestParams{
-		CID: "bafy", Duration: 7 * 24 * time.Hour, ReplicationFactor: 1,
-		FeePerReplicator: big.NewInt(1_000_000), RecordType: "listing",
-	})
-	_, err := acceptor.HandlePinRequest(context.Background(), req)
-	var pre *PolicyRejectError
-	if !errors.As(err, &pre) {
-		t.Fatalf("expected policy reject, got %v", err)
+	if _, ok := a.EscrowFor(seller.Public().(ed25519.PublicKey)); ok {
+		t.Fatal("EscrowFor named a key the award does not")
 	}
 }
