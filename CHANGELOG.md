@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/bbmumford/diststore/compare/v0.5.0...v0.5.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* diststore requires golang.org/x/crypto v0.60.0 and golang.org/x/sys v0.50.0, the releases with the fixes for the ssh, ssh/agent, ssh/knownhosts and openpgp packages' known vulnerabilities and windows NewNTUnicodeString's length overflow ([bcf9956](https://github.com/bbmumford/diststore/commit/bcf9956dd78386c7d7f73e9c08a2614b3821e731))
+
 ## [0.5.0](https://github.com/bbmumford/diststore/compare/v0.4.0...v0.5.0) (2026-12-13)
 
 
